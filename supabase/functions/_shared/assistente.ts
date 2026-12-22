@@ -37,6 +37,7 @@ export async function avisarCliente(p: any, key: string) {
   await db.rpc("add_msg", { p_tel: p.tel, p_nome: p.cliente, p_msg: { de: "e", t: txt, h: Date.now(), auto: 1, sent: true } });
   await waText(p.tel, txt).catch(() => {});
 }
+const IFCANC = "Pedido do iFood: o cancelamento precisa ser feito na tela iFood do sistema, onde você escolhe o motivo exigido pelo iFood.";
 async function status(p: any, st: string) {
   const hist = { ...(p.hist || {}), [st]: Date.now() };
   await db.from("pedidos").update({ status: st, hist }).eq("id", p.id);
@@ -53,10 +54,10 @@ async function executar(nome: string, a: any): Promise<string> {
       await db.from("pedidos").insert(p);
       return `✅ Pedido #${p.num} criado: ${itens.map((i: any) => `${i.qtd}× ${i.nome}`).join(", ")} · ${a.cliente} · ${brl(total(p))}`;
     }
-    case "mudar_status": { const p = await pedido(a.num); if (!p) return `Pedido #${a.num} não encontrado.`; await status(p, a.status); return `✅ Pedido #${a.num}: ${STATUS[a.status]}.`; }
+    case "mudar_status": { const p = await pedido(a.num); if (!p) return `Pedido #${a.num} não encontrado.`; if (p.origem === "ifood" && a.status === "cancelado") return IFCANC; await status(p, a.status); return `✅ Pedido #${a.num}: ${STATUS[a.status]}.`; }
     case "atribuir_entregador": { const p = await pedido(a.num), e = await achar("entregadores", a.entregador); if (!p || !e) return "Não achei o pedido ou o entregador."; await db.from("pedidos").update({ ent_id: e.id }).eq("id", p.id); return `✅ #${a.num} enviado para ${e.nome}.`; }
     case "marcar_pago": { const p = await pedido(a.num); if (!p) return "Pedido não encontrado."; await db.from("pedidos").update({ pago: true }).eq("id", p.id); await avisarCliente(p, "pago"); return `✅ #${a.num} marcado como pago.`; }
-    case "cancelar_pedido": { const p = await pedido(a.num); if (!p) return "Pedido não encontrado."; await status(p, "cancelado"); return `✅ Pedido #${a.num} cancelado.`; }
+    case "cancelar_pedido": { const p = await pedido(a.num); if (!p) return "Pedido não encontrado."; if (p.origem === "ifood") return IFCANC; await status(p, "cancelado"); return `✅ Pedido #${a.num} cancelado.`; }
     case "consultar_pedido": { const p = await pedido(a.num); if (!p) return "Pedido não encontrado."; return `📦 #${p.num} · ${p.cliente}\n${p.itens.map((i: any) => `${i.qtd}× ${i.nome}`).join("\n")}\n${brl(total(p))} · ${p.pago ? "pago" : "pendente"} · ${STATUS[p.status]}`; }
     case "pausar_produto": { const c = await achar("cardapio", a.produto); if (!c) return "Produto não encontrado."; await db.from("cardapio").update({ pausado: a.pausado }).eq("id", c.id); return `${a.pausado ? "⏸️ Pausado" : "▶️ Reativado"}: ${c.nome}.`; }
     case "mudar_preco": { const c = await achar("cardapio", a.produto); if (!c) return "Produto não encontrado."; await db.from("cardapio").update({ preco: a.preco }).eq("id", c.id); return `✅ ${c.nome} agora custa ${brl(a.preco)}.`; }

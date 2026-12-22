@@ -10,3 +10,5 @@ verify_jwt = false
 
 [functions.enviar-whatsapp]
 verify_jwt = false
+[functions.ifood-acao]
+verify_jwt = false

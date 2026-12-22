@@ -18,8 +18,8 @@
       from: c => ({ id: c.id, nome: c.nome, cat: c.cat, preco: c.preco, custo: c.custo ?? 0, pausado: !!c.pausado }) },
     entregadores: { key: 'ent', to: r => ({ id: r.id, nome: r.nome, tel: r.tel || '', por: +r.por, trk: r.trk, on: r.online, lat: r.lat, lon: r.lon, visto: r.visto_em }),
       from: e => ({ id: e.id, nome: e.nome, tel: e.tel, por: e.por, trk: e.trk, online: !!e.on }) },
-    pedidos: { key: 'ped', to: r => ({ id: r.id, num: r.num, data: +r.data, origem: r.origem, tipo: r.tipo, cliente: r.cliente, tel: r.tel || '', end: r.endereco || '', itens: r.itens || [], manual: +r.manual, taxa: +r.taxa, ent: r.ent_id || '', forma: r.forma, pago: r.pago, status: r.status, obs: r.obs || '', anuncio: r.anuncio, prio: r.prio, aceito: r.aceito, ifid: r.ifood_id, hist: r.hist || {} }),
-      from: p => ({ id: p.id, num: p.num, data: p.data, origem: p.origem, tipo: p.tipo, cliente: p.cliente, tel: p.tel, endereco: p.end, itens: p.itens, manual: p.manual || 0, taxa: p.taxa || 0, ent_id: p.ent || null, forma: p.forma, pago: !!p.pago, status: p.status, obs: p.obs, anuncio: p.anuncio || null, prio: !!p.prio, aceito: p.aceito !== false, ifood_id: p.ifid || null, hist: p.hist || {} }) },
+    pedidos: { key: 'ped', to: r => ({ id: r.id, num: r.num, data: +r.data, origem: r.origem, tipo: r.tipo, cliente: r.cliente, tel: r.tel || '', end: r.endereco || '', itens: r.itens || [], manual: +r.manual, taxa: +r.taxa, ent: r.ent_id || '', forma: r.forma, pago: r.pago, status: r.status, obs: r.obs || '', anuncio: r.anuncio, prio: r.prio, aceito: r.aceito, ifid: r.ifood_id, ifd: r.ifood || null, hist: r.hist || {} }),
+      from: p => ({ id: p.id, num: p.num, data: p.data, origem: p.origem, tipo: p.tipo, cliente: p.cliente, tel: p.tel, endereco: p.end, itens: p.itens, manual: p.manual || 0, taxa: p.taxa || 0, ent_id: p.ent || null, forma: p.forma, pago: !!p.pago, status: p.status, obs: p.obs, anuncio: p.anuncio || null, prio: !!p.prio, aceito: p.aceito !== false, ifood_id: p.ifid || null, ifood: p.ifd || null, hist: p.hist || {} }) },
     lancamentos: { key: 'lanc', to: r => ({ id: r.id, data: +r.data, tipo: r.tipo, desc: r.descr, cat: r.cat, valor: +r.valor, entId: r.ent_id || undefined }),
       from: l => ({ id: l.id, data: l.data, tipo: l.tipo, descr: l.desc, cat: l.cat, valor: l.valor, ent_id: l.entId || null }) },
     promocoes: { key: 'promos', to: r => ({ id: r.id, nome: r.nome, desc: r.descr, ativo: r.ativo }),
@@ -64,7 +64,7 @@
       if (up.length) { const { error } = await sb.from(t).upsert(up); if (error) fo.toast('Erro ao salvar: ' + error.message); }
       if (del.length) await sb.from(t).delete().in('id', del);
       // iFood: mudança de status de pedido iFood -> API do iFood
-      if (t === 'pedidos') up.filter(p => p.origem === 'ifood').forEach(p => { const old = base[t][p.id] && JSON.parse(base[t][p.id]); if (!old || old.status !== p.status || old.aceito !== p.aceito) sb.functions.invoke('ifood-acao', { body: { pedido_id: p.id, status: p.status, aceito: p.aceito } }); });
+      if (t === 'pedidos') up.filter(p => p.origem === 'ifood').forEach(p => { const old = base[t][p.id] && JSON.parse(base[t][p.id]); const k = q => q && JSON.stringify([q.status, q.aceito, q.ifood && q.ifood.pronto, q.ifood && q.ifood.cancel, q.ifood && q.ifood.disputa && q.ifood.disputa.resp]); if (!old || k(old) !== k(p)) sb.functions.invoke('ifood-acao', { body: { pedido_id: p.id } }).then(({ data, error }) => { if (error || (data && data.ok === false)) fo.toast('iFood: ' + ((data && data.erro) || (error && error.message) || 'falha ao sincronizar')); }); });
     }
     if (now.config !== base.config) await sb.from('config').upsert({ id: 1, dados: JSON.parse(now.config) });
     // usuários criados na tela Usuários
@@ -73,6 +73,9 @@
   }
   const _set = localStorage.setItem.bind(localStorage);
   localStorage.setItem = (k, v) => { _set(k, v); if (k === K && me) schedule(); };
+
+  // motivos de cancelamento vindos do iFood (tela de cancelar)
+  window.__foIfMotivos = async (p) => { await push(); const { data, error } = await sb.functions.invoke('ifood-acao', { body: { pedido_id: p.id, cmd: 'motivos' } }); if (error || !data || data.ok === false) throw new Error((data && data.erro) || (error && error.message) || 'falha'); return data.motivos || []; };
 
   /* ---------- recebimento em tempo real ---------- */
   let rt = null;

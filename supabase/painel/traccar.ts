@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
+// ---- _shared/util.ts ----
 const env = (k: string) => Deno.env.get(k) ?? "";
 const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"));
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
@@ -40,9 +41,8 @@ async function getCfg() { const { data } = await db.from("config").select("dados
 async function setCfg(patch: Record<string, unknown>) { const d = await getCfg(); await db.from("config").upsert({ id: 1, dados: { ...d, ...patch } }); }
 async function proximoNum() { const { data } = await db.from("pedidos").select("num").order("num", { ascending: false }).limit(1); return (data?.[0]?.num ?? 1000) + 1; }
 
-
+// ---- traccar/index.ts ----
 // Recebe posições do app Traccar Client (protocolo OsmAnd: ?id=&lat=&lon=&speed=&batt=)
-
 Deno.serve(async (req) => {
   const u = new URL(req.url);
   let q: Record<string, string> = Object.fromEntries(u.searchParams);

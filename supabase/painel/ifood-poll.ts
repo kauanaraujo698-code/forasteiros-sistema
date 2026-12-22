@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
+// ---- _shared/util.ts ----
 const env = (k: string) => Deno.env.get(k) ?? "";
 const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"));
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
@@ -40,12 +41,14 @@ async function getCfg() { const { data } = await db.from("config").select("dados
 async function setCfg(patch: Record<string, unknown>) { const d = await getCfg(); await db.from("config").upsert({ id: 1, dados: { ...d, ...patch } }); }
 async function proximoNum() { const { data } = await db.from("pedidos").select("num").order("num", { ascending: false }).limit(1); return (data?.[0]?.num ?? 1000) + 1; }
 
-// Cliente da iFood Merchant API (módulos Order + Events)
+// ---- _shared/ifood.ts ----
+// Cliente da iFood Merchant API (módulos Order + Events) e regras de homologação
 const API = "https://merchant-api.ifood.com.br";
 
-async function token(): Promise<string> {
+// token: só renova quando expirar (critério do iFood); 401 força renovação uma vez
+async function token(forcar = false): Promise<string> {
   const c = await getCfg();
-  if (c.ifoodToken && c.ifoodExp > Date.now() + 60000) return c.ifoodToken;
+  if (!forcar && c.ifoodToken && Date.now() < c.ifoodExp) return c.ifoodToken;
   const r = await fetch(`${API}/authentication/v1.0/oauth/token`, {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grantType: "client_credentials", clientId: env("IFOOD_CLIENT_ID"), clientSecret: env("IFOOD_CLIENT_SECRET") }),
@@ -54,51 +57,146 @@ async function token(): Promise<string> {
   await setCfg({ ifoodToken: j.accessToken, ifoodExp: Date.now() + (j.expiresIn ?? 3600) * 1000 });
   return j.accessToken;
 }
-async function ifood(path: string, init: RequestInit = {}) {
-  const r = await fetch(API + path, { ...init, headers: { Authorization: `Bearer ${await token()}`, "Content-Type": "application/json", ...(init.headers || {}) } });
-  if (r.status === 204) return null; const t = await r.text(); if (!r.ok) throw new Error(`iFood ${r.status}: ${t}`); return t ? JSON.parse(t) : null;
+async function ifood(path: string, init: RequestInit = {}, tentativa = 0): Promise<any> {
+  const r = await fetch(API + path, { ...init, headers: { Authorization: `Bearer ${await token(tentativa > 0)}`, "Content-Type": "application/json", ...(init.headers || {}) } });
+  if (r.status === 401 && tentativa === 0) return ifood(path, init, 1);
+  if (r.status === 204 || r.status === 202) return null;
+  const t = await r.text(); if (!r.ok) throw new Error(`iFood ${r.status}: ${t}`); return t ? JSON.parse(t) : null;
 }
 
-// envia ao iFood a ação equivalente ao status do sistema
-async function acaoIfood(p: { ifood_id: string; status: string; aceito: boolean }) {
-  const id = p.ifood_id; if (!id) return;
-  const log = async (t: string) => { const c = await getCfg(); await setCfg({ iflog: [{ h: Date.now(), t }, ...(c.iflog || [])].slice(0, 50) }); };
-  if (p.status === "novo" && p.aceito) { await ifood(`/order/v1.0/orders/${id}/confirm`, { method: "POST" }); return log(`iFood ${id} → confirmado`); }
-  if (p.status === "preparo") { await ifood(`/order/v1.0/orders/${id}/startPreparation`, { method: "POST" }); return log(`iFood ${id} → em preparo`); }
-  if (p.status === "saiu") { await ifood(`/order/v1.0/orders/${id}/dispatch`, { method: "POST" }); return log(`iFood ${id} → despachado`); }
-  if (p.status === "cancelado") {
-    const motivos = await ifood(`/order/v1.0/orders/${id}/cancellationReasons`);
-    const m = (motivos || [])[0]; if (!m) return;
-    await ifood(`/order/v1.0/orders/${id}/requestCancellation`, { method: "POST", body: JSON.stringify({ reason: m.description, cancellationCode: m.cancelCodeId }) });
-    return log(`iFood ${id} → cancelamento solicitado (${m.description})`);
+async function logIf(t: string) { const c = await getCfg(); await setCfg({ iflog: [{ h: Date.now(), t }, ...(c.iflog || [])].slice(0, 50) }); }
+
+// ---------- conversão do pedido do iFood para o sistema ----------
+const FORMA: Record<string, string> = { CREDIT: "credito", DEBIT: "debito", CASH: "dinheiro", PIX: "pix" };
+const TIPO: Record<string, string> = { DELIVERY: "entrega", TAKEOUT: "retirada", INDOOR: "local" };
+function detalhes(o: any) {
+  const pg = (o.payments?.methods ?? []).map((m: any) => ({ metodo: m.method, tipo: m.type, valor: m.value, bandeira: m.card?.brand ?? null, trocoPara: m.cash?.changeFor ?? null, voucher: m.wallet?.name ?? null }));
+  const cupons = (o.benefits ?? []).map((b: any) => ({ valor: b.value, alvo: b.target, quem: (b.sponsorshipValues ?? []).filter((s: any) => +s.value > 0).map((s: any) => ({ nome: s.name, valor: s.value, desc: s.description ?? "" })) }));
+  return {
+    display: o.displayId ?? "", modo: o.orderType ?? "DELIVERY", entregaPor: o.delivery?.deliveredBy ?? null,
+    agendado: o.orderTiming === "SCHEDULED" ? (o.schedule?.deliveryDateTimeStart ?? o.takeout?.takeoutDateTime ?? null) : null,
+    obsEntrega: o.delivery?.observations ?? "", codRetirada: o.delivery?.pickupCode ?? o.pickupCode ?? "",
+    referencia: o.delivery?.deliveryAddress?.reference ?? "", doc: o.customer?.documentNumber ?? "",
+    pagamentos: pg, prepago: o.payments?.prepaid ?? 0, pendente: o.payments?.pending ?? 0, cupons,
+    total: o.total ?? {}, extra: o.extraInfo ?? "", mesa: o.indoor?.table ?? "",
+  };
+}
+function paraPedido(o: any) {
+  const d = detalhes(o); const m0 = d.pagamentos[0] ?? {};
+  const t = o.total ?? {};
+  return {
+    origem: "ifood", tipo: TIPO[d.modo] ?? "entrega", ifood_id: o.id, ifood: d,
+    cliente: o.customer?.name ?? "Cliente iFood",
+    endereco: d.modo === "DELIVERY" ? (o.delivery?.deliveryAddress?.formattedAddress ?? "") : "",
+    itens: (o.items ?? []).map((i: any) => ({
+      nome: i.name, qtd: i.quantity, preco: i.totalPrice != null ? Math.round(i.totalPrice / (i.quantity || 1) * 100) / 100 : i.unitPrice,
+      obs: [(i.options ?? []).map((x: any) => `${x.quantity}× ${x.name}`).join(", "), i.observations].filter(Boolean).join(" · "),
+    })),
+    taxa: t.deliveryFee ?? 0, manual: +(t.additionalFees ?? 0) - +(t.benefits ?? 0),
+    forma: FORMA[m0.metodo] ?? "credito", pago: m0.tipo === "ONLINE" || (d.pendente ?? 0) === 0,
+    obs: `iFood ${d.display}${d.obsEntrega ? " · Entrega: " + d.obsEntrega : ""}`, anuncio: "ifood",
+  };
+}
+
+// ---------- ações enviadas ao iFood ----------
+async function marca(p: any, patch: Record<string, unknown>) {
+  const ifd = { ...(p.ifood || {}), ...patch }; p.ifood = ifd;
+  await db.from("pedidos").update({ ifood: ifd }).eq("id", p.id);
+}
+async function pronto(p: any) {
+  if (p.ifood?.prontoEnv) return;
+  await ifood(`/order/v1.0/orders/${p.ifood_id}/readyToPickup`, { method: "POST" });
+  await marca(p, { pronto: p.ifood?.pronto ?? Date.now(), prontoEnv: Date.now() }); await logIf(`#${p.num} → pedido pronto (readyToPickup)`);
+}
+async function motivos(p: any) { return (await ifood(`/order/v1.0/orders/${p.ifood_id}/cancellationReasons`)) ?? []; }
+
+async function acaoIfood(p: any) {
+  const id = p.ifood_id; if (!id) return; const f = p.ifood || {};
+  // resposta a negociação (plataforma de negociação / cancelamento pedido pelo cliente)
+  if (f.disputa?.resp && !f.disputa.enviada) {
+    const r = f.disputa.resp;
+    if (r.tipo === "accept") await ifood(`/order/v1.0/disputes/${f.disputa.id}/accept`, { method: "POST", body: JSON.stringify(r.motivo ? { reason: r.motivo } : {}) });
+    else if (r.tipo === "alternative") await ifood(`/order/v1.0/disputes/${f.disputa.id}/alternatives/${r.alternativa}`, { method: "POST", body: JSON.stringify(r.corpo ?? {}) });
+    else await ifood(`/order/v1.0/disputes/${f.disputa.id}/reject`, { method: "POST", body: JSON.stringify({ reason: r.motivo || "Pedido já em preparo" }) });
+    await marca(p, { disputa: { ...f.disputa, enviada: Date.now() } }); await logIf(`#${p.num} → negociação respondida (${r.tipo})`);
+    return;
   }
-  // "entregue": com entrega própria o iFood conclui sozinho após o despacho
+  if (p.status === "cancelado") { /* tratado abaixo */ }
+  else {
+    if (p.aceito && !f.confirmado) { await ifood(`/order/v1.0/orders/${id}/confirm`, { method: "POST" }); await marca(p, { confirmado: Date.now() }); await logIf(`#${p.num} → confirmado`); }
+    if (["preparo", "saiu", "entregue"].includes(p.status) && !p.ifood?.preparo) { await ifood(`/order/v1.0/orders/${id}/startPreparation`, { method: "POST" }); await marca(p, { preparo: Date.now() }); await logIf(`#${p.num} → em preparo`); }
+  }
+  if (p.ifood?.pronto && !p.ifood?.prontoEnv && p.status !== "cancelado") await pronto(p);
+  if (p.status === "saiu" && !p.ifood?.despachado && f.modo === "DELIVERY" && f.entregaPor !== "IFOOD") {
+    await pronto(p); // obrigatório avisar "pronto" antes do despacho
+    await ifood(`/order/v1.0/orders/${id}/dispatch`, { method: "POST" }); await marca(p, { despachado: Date.now() }); return logIf(`#${p.num} → saiu para entrega (dispatch)`);
+  }
+  if (p.status === "entregue" && f.modo !== "DELIVERY") await pronto(p); // retirada / no local: cliente é avisado que está pronto
+  if (p.status === "cancelado" && !f.cancelEnv && !f.canceladoIfood) {
+    if (!f.cancel?.codigo) throw new Error("Escolha o motivo do cancelamento");
+    await ifood(`/order/v1.0/orders/${id}/requestCancellation`, { method: "POST", body: JSON.stringify({ reason: f.cancel.desc, cancellationCode: f.cancel.codigo }) });
+    await marca(p, { cancelEnv: Date.now() }); return logIf(`#${p.num} → cancelamento solicitado (${f.cancel.desc})`);
+  }
 }
 
-// Executado a cada 30 s (pg_cron): busca eventos do iFood, grava pedidos e confirma o recebimento (acknowledgment).
+// ---- ifood-poll/index.ts ----
+// Executado a cada 30 s (pg_cron): busca eventos do iFood, grava/atualiza pedidos e confirma o recebimento (acknowledgment).
+const pedidoDe = async (oid: string) => (await db.from("pedidos").select("*").eq("ifood_id", oid).maybeSingle()).data;
+async function atualiza(oid: string, f: (p: any) => Record<string, unknown> | null) {
+  const p = await pedidoDe(oid); if (!p) return; const u = f(p); if (u) await db.from("pedidos").update(u).eq("id", p.id);
+}
+const hist = (p: any, k: string) => ({ ...(p.hist || {}), [k]: Date.now() });
+const fim = (p: any) => ["entregue", "cancelado"].includes(p.status);
 
 Deno.serve(async () => {
   const eventos = (await ifood("/events/v1.0/events:polling")) ?? [];
   const ack: { id: string }[] = [];
   for (const ev of eventos) {
     ack.push({ id: ev.id });
-    const { error: dup } = await db.from("ifood_eventos").insert({ id: ev.id, code: ev.code ?? ev.fullCode, order_id: ev.orderId, payload: ev });
-    if (dup) continue; // evento repetido: só confirma de novo
-    const code = ev.code ?? ev.fullCode;
-    if (code === "PLC" || code === "PLACED") {
-      const o = await ifood(`/order/v1.0/orders/${ev.orderId}`);
-      await db.from("pedidos").upsert({
-        num: await proximoNum(), data: Date.now(), origem: "ifood", tipo: "marmita",
-        cliente: o.customer?.name ?? "Cliente iFood", tel: o.customer?.phone?.number ? fmtTel(o.customer.phone.number) : "",
-        endereco: o.delivery?.deliveryAddress?.formattedAddress ?? "",
-        itens: (o.items ?? []).map((i: any) => ({ nome: i.name, qtd: i.quantity, preco: i.unitPrice, obs: i.observations })),
-        taxa: o.total?.deliveryFee ?? 0, forma: "credito", pago: !!o.payments?.prepaid || (o.payments?.pending ?? 0) === 0,
-        status: "novo", aceito: false, ifood_id: o.id, obs: `iFood ${o.displayId ?? ""} · ${o.delivery?.mode ?? ""}`, anuncio: "ifood", hist: { novo: Date.now() },
-      }, { onConflict: "ifood_id" });
-    }
-    if (["CAN", "CANCELLED", "CAR"].includes(code)) await db.from("pedidos").update({ status: "cancelado" }).eq("ifood_id", ev.orderId);
-    if (["CON", "CONCLUDED"].includes(code)) await db.from("pedidos").update({ status: "entregue" }).eq("ifood_id", ev.orderId);
+    const code = ev.code ?? ev.fullCode; const oid = ev.orderId; const md = ev.metadata ?? {};
+    // desduplicação: evento já processado só é confirmado de novo
+    const { error: dup } = await db.from("ifood_eventos").insert({ id: ev.id, code, order_id: oid, payload: ev });
+    if (dup) continue;
+    try {
+      switch (code) {
+        case "PLC": case "PLACED": {
+          if (await pedidoDe(oid)) break;
+          const o = await ifood(`/order/v1.0/orders/${oid}`);
+          await db.from("pedidos").insert({ ...paraPedido(o), num: await proximoNum(), data: Date.now(), tel: o.customer?.phone?.localizer ? `${o.customer.phone.number} (localizador ${o.customer.phone.localizer})` : (o.customer?.phone?.number ?? ""), status: "novo", aceito: false, hist: { novo: Date.now() } });
+          break;
+        }
+        // sincronização: mudanças feitas em outro sistema (Gestor de Pedidos, outro PDV)
+        case "CFM": case "CONFIRMED": await atualiza(oid, (p) => p.aceito ? null : { aceito: true, ifood: { ...p.ifood, confirmado: Date.now() } }); break;
+        case "SPS": case "SEPARATION_STARTED": case "PRS": await atualiza(oid, (p) => p.status === "novo" ? { status: "preparo", aceito: true, hist: hist(p, "preparo"), ifood: { ...p.ifood, preparo: Date.now() } } : null); break;
+        case "RTP": case "READY_TO_PICKUP": await atualiza(oid, (p) => ({ ifood: { ...p.ifood, pronto: p.ifood?.pronto ?? Date.now(), prontoEnv: Date.now() } })); break;
+        case "DSP": case "DISPATCHED": await atualiza(oid, (p) => fim(p) || p.status === "saiu" ? null : { status: "saiu", hist: hist(p, "saiu"), ifood: { ...p.ifood, despachado: Date.now() } }); break;
+        case "CON": case "CONCLUDED": await atualiza(oid, (p) => p.status === "entregue" ? null : { status: "entregue", hist: hist(p, "entregue") }); break;
+        case "CAN": case "CANCELLED": await atualiza(oid, (p) => ({ status: "cancelado", hist: hist(p, "cancelado"), ifood: { ...p.ifood, canceladoIfood: Date.now(), motivoIfood: md.reasonCode ?? md.CANCEL_REASON ?? md.reason ?? "" } })); break;
+        case "CAR": case "CANCELLATION_REQUESTED": await logIf(`iFood ${oid}: cancelamento em análise`); break;
+        case "CARF": case "CANCELLATION_REQUEST_FAILED":
+          await atualiza(oid, (p) => ({ status: p.hist?.saiu ? "saiu" : p.hist?.preparo ? "preparo" : "novo", ifood: { ...p.ifood, cancelEnv: null, cancelErro: md.CANCEL_REASON ?? md.reason ?? "iFood recusou o cancelamento" } }));
+          await logIf(`iFood ${oid}: cancelamento recusado pelo iFood`); break;
+        // plataforma de negociação (inclui cancelamento pedido pelo cliente)
+        case "HSD": case "HANDSHAKE_DISPUTE":
+          await atualiza(oid, (p) => ({ ifood: { ...p.ifood, disputa: { id: md.disputeId ?? md.id, acao: md.action, msg: md.message ?? "", expira: md.expiresAt, timeout: md.timeoutAction, alternativas: md.alternatives ?? [], itens: md.metadata?.items ?? md.items ?? [], evidencias: md.evidences ?? [] } } }));
+          await logIf(`iFood ${oid}: cliente abriu negociação (${md.action ?? ""}) — responder até ${md.expiresAt ?? ""}`); break;
+        case "HSS": case "HANDSHAKE_SETTLEMENT":
+          await atualiza(oid, (p) => ({ ifood: { ...p.ifood, disputa: { ...(p.ifood?.disputa || {}), fim: md.status ?? md.type ?? "encerrada" } } }));
+          await logIf(`iFood ${oid}: negociação encerrada (${md.status ?? ""})`); break;
+      }
+    } catch (e) { await logIf(`Erro no evento ${code} do pedido ${oid}: ${e}`); }
   }
   if (ack.length) await ifood("/events/v1.0/events/acknowledgment", { method: "POST", body: JSON.stringify(ack) });
+
+  // garantia do prazo de 8 min: confirma sozinho pedidos sem aceite após X minutos (padrão 5)
+  const cfg = (await getCfg()).cfg ?? {};
+  if (cfg.ifAuto !== false) {
+    const lim = Date.now() - (+cfg.ifAutoMin || 5) * 60000;
+    const { data: pend } = await db.from("pedidos").select("*").eq("origem", "ifood").eq("status", "novo").eq("aceito", false).lt("data", lim);
+    for (const p of pend ?? []) {
+      try { await db.from("pedidos").update({ aceito: true }).eq("id", p.id); await acaoIfood({ ...p, aceito: true }); await logIf(`#${p.num} → confirmado automaticamente (prazo do iFood)`); }
+      catch (e) { await logIf(`#${p.num}: falha na confirmação automática: ${e}`); }
+    }
+  }
   return json({ eventos: eventos.length });
 });
