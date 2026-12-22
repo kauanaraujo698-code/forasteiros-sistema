@@ -3,5 +3,5 @@
 window.FO_CONFIG = {
   SUPABASE_URL: 'https://shsilurxicojnpvacmmx.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_rQKPnw1XvvlXNtrK8ISE0w_PoEtZKYg',  // chave publicável (pode ficar no navegador)
-  SITE_URL: ''  // preencher com o endereço do site depois de hospedar (ex.: https://forasteiros.netlify.app)
+  SITE_URL: 'https://kauanaraujo698-code.github.io/forasteiros-sistema/web/'
 };
