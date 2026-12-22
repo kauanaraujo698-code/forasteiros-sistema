@@ -455,6 +455,19 @@ setInterval(()=>{const n=new Date();if(hm(n)==S.cfg.relh&&S.cfg.relDia!=ymd(n)){
 const wa0=V.whatsapp;
 V.whatsapp=()=>wa0()+`<div class="card" style="margin-top:18px"><div class="hero" style="margin-bottom:10px"><div><h3 style="margin:0">Assistente no WhatsApp do dono</h3><p class="mut">Pelo número pessoal autorizado, o dono recebe relatórios e manda pedidos ao sistema por texto ou áudio, direto na conversa do WhatsApp.</p></div><div class="row"><button data-act="phOpen" data-id="${donoC().id}">Abrir celular do dono</button><button class="pri" data-act="relDono">Enviar relatório agora</button></div></div>
 <div class="g3"><label>Número autorizado (WhatsApp pessoal)<input value="${esc(S.cfg.dono)}" data-ch="dono" inputmode="tel" ${U.role=='admin'?'':'readonly'}></label><label>Relatório automático todo dia às<input type="time" value="${esc(S.cfg.relh)}" data-ch="relh" ${U.role=='admin'?'':'readonly'}></label><label>Comandos de exemplo<input readonly value="vendas de hoje · quem não pagou · lança 80 de pão"></label></div></div>`;
+/* ===== Conexão do WhatsApp por QR code ===== */
+function waCon(){if(U.role!='admin')return '';const w=window.__foWa;
+  if(!w)return `<div class="card wacon"><h3>Conexão do WhatsApp</h3><p class="mut">Na versão oficial, aqui aparece o QR code para conectar o WhatsApp da loja (como no WhatsApp Web).</p></div>`;
+  const st={conectado:'🟢 Conectado',qr:'📷 Aguardando leitura do QR code',reconectando:'🟡 Reconectando…',desconectado:'🔴 Desconectado'}[w.status]||w.status;
+  const off=w.atualizado&&Date.now()-new Date(w.atualizado).getTime()>180000&&w.status=='conectado';
+  const inf=w.info||{};
+  return `<div class="card wacon"><div class="hero" style="margin-bottom:8px"><div><h3 style="margin:0">Conexão do WhatsApp</h3><p class="mut" style="margin:4px 0 0">${off?'⚠️ A ponte do WhatsApp parece desligada (computador desligado ou sem internet).':st}${w.numero?` · ${esc(w.numero)}`:''}</p></div>${w.status=='conectado'?`<button data-act="waDesc">Desconectar</button>`:''}</div>
+  ${w.status=='qr'&&w.qr?`<div class="waqr"><img src="${w.qr}" alt="QR code do WhatsApp"><ol><li>Abra o WhatsApp no celular da loja</li><li>Toque em <b>Aparelhos conectados</b> → <b>Conectar um aparelho</b></li><li>Aponte a câmera para este QR code</li></ol></div>`:''}
+  ${w.status=='desconectado'&&!w.qr?'<p class="mut">Ligue a ponte do WhatsApp no computador da loja para gerar o QR code.</p>':''}
+  ${w.status=='conectado'?`<p class="mut" style="margin:0">🛡️ Trava antibloqueio ativa: só envia para quem falou com a loja nos últimos 30 dias, com intervalo e "digitando…" entre mensagens. Hoje: ${inf.enviadosHoje??0}/${inf.limiteDia??600} mensagens · ${inf.promocoesHoje??0}/${inf.limitePromocoes??40} promoções.</p>`:''}</div>`}
+A.waDesc=()=>{if(!confirmDesc())return;window.__foWaCmd&&window.__foWaCmd('desconectar');toast('Desconectando o WhatsApp…')};
+let _cd=0;function confirmDesc(){if(Date.now()-_cd<4000)return true;_cd=Date.now();toast('Toque de novo em Desconectar para confirmar');return false}
+{const w0=V.whatsapp;V.whatsapp=()=>waCon()+w0()}
 Object.assign(A,{
  relDono:()=>{const c=relatorio();render();phone(c.id,true);toast('Relatório enviado ao WhatsApp do dono')},
  phVoz:()=>{const c=S.wa.conv.find(x=>x.id==PH);if(!c)return;const i=$('#phf input');const t=i.value.trim()||(c.dono?'Quanto vendemos hoje?':'Pode mandar sem cebola?');i.value='';c.msgs.push({de:'c',t,h:Date.now(),voz:true});if(WS!=c.id)c.nao++;save();phone(c.id);render();if(c.dono)donoReply()}

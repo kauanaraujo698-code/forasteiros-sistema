@@ -77,13 +77,13 @@ async function executar(nome: string, a: any): Promise<string> {
       const pr = (await db.from("promocoes").select("*").eq("ativo", true)).data ?? [];
       const txt = `🍔 Hoje na Forasteiros!\n${pr.map((x: any) => `🔥 ${x.nome}: ${x.descr}`).join("\n")}\n\nPeça pelo WhatsApp 🛵`;
       const cl = (await db.from("conversas").select("tel,nome").eq("dono", false)).data ?? []; let ok = 0;
-      for (const c of cl) if (c.tel) { await waText(c.tel, txt).then(() => ok++).catch(() => {}); }
+      for (const c of cl) if (c.tel) { await waText(c.tel, txt, "marketing").then(() => ok++).catch(() => {}); }
       return `✅ Disparo enviado para ${ok} clientes. (Fora da janela de 24h a Meta exige modelo aprovado.)`;
     }
     case "follow_up": {
       const lim = Date.now() - 3 * 864e5; const ps = (await db.from("pedidos").select("cliente,tel,data").neq("status", "cancelado")).data ?? [];
       const ult: Record<string, any> = {}; ps.forEach((p: any) => { if (p.tel && (!ult[p.tel] || ult[p.tel].data < p.data)) ult[p.tel] = p; });
-      const alvo = Object.values(ult).filter((p: any) => p.data < lim); for (const p of alvo) await waText(p.tel, `Oi, ${p.cliente.split(" ")[0]}! Sentimos sua falta na Forasteiros 🍔 Bora pedir hoje?`).catch(() => {});
+      const alvo = Object.values(ult).filter((p: any) => p.data < lim); for (const p of alvo) await waText(p.tel, `Oi, ${p.cliente.split(" ")[0]}! Sentimos sua falta na Forasteiros 🍔 Bora pedir hoje?`, "marketing").catch(() => {});
       return `✅ Follow-up enviado para ${alvo.length} clientes.`;
     }
     case "relatorio": return await relatorio(a.periodo);
@@ -106,7 +106,7 @@ export async function relatorio(periodo = "hoje") {
 export async function assistente(texto: string, telDono: string) {
   const responder = async (t: string, acoes: unknown = null) => {
     await db.rpc("add_msg", { p_tel: telDono, p_nome: "Dono · Assistente", p_dono: true, p_msg: { de: "e", t, h: Date.now(), sent: true } });
-    await waText(telDono, t).catch(() => {}); await db.from("assistente_log").insert({ comando: texto, resposta: t, acoes });
+    await waText(telDono, t, "dono").catch(() => {}); await db.from("assistente_log").insert({ comando: texto, resposta: t, acoes });
   };
   const cfg = await getCfg(); const pend = cfg.agPend;
   if (pend && /^\s*(sim|confirmo|pode|ok)\b/i.test(texto)) { await setCfg({ agPend: null }); return responder(await executar(pend.nome, pend.args), pend); }

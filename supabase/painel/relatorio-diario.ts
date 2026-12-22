@@ -13,7 +13,13 @@ const waNum = (tel: string) => { const d = digits(tel); return d.startsWith("55"
 const fmtTel = (wa: string) => { const d = wa.replace(/^55/, ""); return d.length >= 10 ? `(${d.slice(0, 2)}) ${d.slice(2, -4)}-${d.slice(-4)}` : wa; };
 
 const GRAPH = "https://graph.facebook.com/v21.0";
-async function waSend(to: string, body: Record<string, unknown>) {
+// Sem token da Meta = modo QR code: a mensagem vai para a fila wa_saida e a ponte (ponte-whatsapp) envia,
+// respeitando a trava antibloqueio. cat: "dono" (mensagens ao dono) ou "marketing" (promoções/disparos).
+async function waSend(to: string, body: Record<string, unknown>, cat = "") {
+  if (!env("WHATSAPP_TOKEN")) {
+    const { error } = await db.from("wa_saida").insert({ para: waNum(to), corpo: { ...body, ...(cat ? { cat } : {}) } });
+    if (error) throw new Error(error.message); return { fila: true };
+  }
   const r = await fetch(`${GRAPH}/${env("WHATSAPP_PHONE_ID")}/messages`, {
     method: "POST", headers: { Authorization: `Bearer ${env("WHATSAPP_TOKEN")}`, "Content-Type": "application/json" },
     body: JSON.stringify({ messaging_product: "whatsapp", to: waNum(to), ...body }),
@@ -21,7 +27,7 @@ async function waSend(to: string, body: Record<string, unknown>) {
   const j = await r.json(); if (!r.ok) throw Object.assign(new Error(j?.error?.message || "erro WhatsApp"), { code: j?.error?.code });
   return j;
 }
-const waText = (to: string, text: string) => waSend(to, { type: "text", text: { body: text } });
+const waText = (to: string, text: string, cat = "") => waSend(to, { type: "text", text: { body: text } }, cat);
 
 // baixa mídia recebida (áudio) do WhatsApp
 async function waMedia(id: string): Promise<Blob> {
@@ -216,13 +222,13 @@ async function executar(nome: string, a: any): Promise<string> {
       const pr = (await db.from("promocoes").select("*").eq("ativo", true)).data ?? [];
       const txt = `🍔 Hoje na Forasteiros!\n${pr.map((x: any) => `🔥 ${x.nome}: ${x.descr}`).join("\n")}\n\nPeça pelo WhatsApp 🛵`;
       const cl = (await db.from("conversas").select("tel,nome").eq("dono", false)).data ?? []; let ok = 0;
-      for (const c of cl) if (c.tel) { await waText(c.tel, txt).then(() => ok++).catch(() => {}); }
+      for (const c of cl) if (c.tel) { await waText(c.tel, txt, "marketing").then(() => ok++).catch(() => {}); }
       return `✅ Disparo enviado para ${ok} clientes. (Fora da janela de 24h a Meta exige modelo aprovado.)`;
     }
     case "follow_up": {
       const lim = Date.now() - 3 * 864e5; const ps = (await db.from("pedidos").select("cliente,tel,data").neq("status", "cancelado")).data ?? [];
       const ult: Record<string, any> = {}; ps.forEach((p: any) => { if (p.tel && (!ult[p.tel] || ult[p.tel].data < p.data)) ult[p.tel] = p; });
-      const alvo = Object.values(ult).filter((p: any) => p.data < lim); for (const p of alvo) await waText(p.tel, `Oi, ${p.cliente.split(" ")[0]}! Sentimos sua falta na Forasteiros 🍔 Bora pedir hoje?`).catch(() => {});
+      const alvo = Object.values(ult).filter((p: any) => p.data < lim); for (const p of alvo) await waText(p.tel, `Oi, ${p.cliente.split(" ")[0]}! Sentimos sua falta na Forasteiros 🍔 Bora pedir hoje?`, "marketing").catch(() => {});
       return `✅ Follow-up enviado para ${alvo.length} clientes.`;
     }
     case "relatorio": return await relatorio(a.periodo);
@@ -245,7 +251,7 @@ async function relatorio(periodo = "hoje") {
 async function assistente(texto: string, telDono: string) {
   const responder = async (t: string, acoes: unknown = null) => {
     await db.rpc("add_msg", { p_tel: telDono, p_nome: "Dono · Assistente", p_dono: true, p_msg: { de: "e", t, h: Date.now(), sent: true } });
-    await waText(telDono, t).catch(() => {}); await db.from("assistente_log").insert({ comando: texto, resposta: t, acoes });
+    await waText(telDono, t, "dono").catch(() => {}); await db.from("assistente_log").insert({ comando: texto, resposta: t, acoes });
   };
   const cfg = await getCfg(); const pend = cfg.agPend;
   if (pend && /^\s*(sim|confirmo|pode|ok)\b/i.test(texto)) { await setCfg({ agPend: null }); return responder(await executar(pend.nome, pend.args), pend); }
@@ -276,7 +282,7 @@ Deno.serve(async () => {
   const [dia, hora] = agora.split(" ");
   if (d.relDia === dia || hora.slice(0, 5) < (cfg.relh || "23:30")) return json({ enviado: false });
   const dono = env("DONO_WHATSAPP") || cfg.dono; const t = await relatorio("hoje");
-  await waText(dono, t); await db.rpc("add_msg", { p_tel: dono, p_nome: "Dono · Assistente", p_dono: true, p_msg: { de: "e", t, h: Date.now(), sent: true } });
+  await waText(dono, t, "dono"); await db.rpc("add_msg", { p_tel: dono, p_nome: "Dono · Assistente", p_dono: true, p_msg: { de: "e", t, h: Date.now(), sent: true } });
   await setCfg({ relDia: dia });
   return json({ enviado: true });
 });

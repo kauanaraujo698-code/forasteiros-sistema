@@ -1,0 +1,14 @@
+{
+  "name": "forasteiros-ponte-whatsapp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "ponte.js",
+  "scripts": { "start": "node ponte.js" },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.4",
+    "@whiskeysockets/baileys": "^6.7.18",
+    "pino": "^9.5.0",
+    "qrcode": "^1.5.4"
+  }
+}

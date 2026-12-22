@@ -79,7 +79,12 @@
 
   /* ---------- recebimento em tempo real ---------- */
   let rt = null;
+  // conexão do WhatsApp por QR code (ponte)
+  async function waStatus() { const { data } = await sb.from('wa_status').select('*').eq('id', 1).maybeSingle(); if (data) { window.__foWa = data; const fo = window.__fo; if (fo && /whatsapp/.test(location.hash) && !document.activeElement?.matches?.('input,textarea')) fo.render(); } }
+  window.__foWaCmd = async (c) => { const { error } = await sb.from('wa_status').update({ comando: c }).eq('id', 1); if (error) window.__fo.toast('Erro: ' + error.message); };
   function listen() {
+    waStatus();
+    sb.channel('fo-wa').on('postgres_changes', { event: '*', schema: 'public', table: 'wa_status' }, waStatus).subscribe();
     const ch = sb.channel('fo');
     [...Object.keys(M), 'config', 'perfis'].forEach(t => ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => { clearTimeout(rt); rt = setTimeout(refresh, 400); }));
     ch.subscribe();

@@ -12,7 +12,13 @@ export const waNum = (tel: string) => { const d = digits(tel); return d.startsWi
 export const fmtTel = (wa: string) => { const d = wa.replace(/^55/, ""); return d.length >= 10 ? `(${d.slice(0, 2)}) ${d.slice(2, -4)}-${d.slice(-4)}` : wa; };
 
 const GRAPH = "https://graph.facebook.com/v21.0";
-export async function waSend(to: string, body: Record<string, unknown>) {
+// Sem token da Meta = modo QR code: a mensagem vai para a fila wa_saida e a ponte (ponte-whatsapp) envia,
+// respeitando a trava antibloqueio. cat: "dono" (mensagens ao dono) ou "marketing" (promoções/disparos).
+export async function waSend(to: string, body: Record<string, unknown>, cat = "") {
+  if (!env("WHATSAPP_TOKEN")) {
+    const { error } = await db.from("wa_saida").insert({ para: waNum(to), corpo: { ...body, ...(cat ? { cat } : {}) } });
+    if (error) throw new Error(error.message); return { fila: true };
+  }
   const r = await fetch(`${GRAPH}/${env("WHATSAPP_PHONE_ID")}/messages`, {
     method: "POST", headers: { Authorization: `Bearer ${env("WHATSAPP_TOKEN")}`, "Content-Type": "application/json" },
     body: JSON.stringify({ messaging_product: "whatsapp", to: waNum(to), ...body }),
@@ -20,7 +26,7 @@ export async function waSend(to: string, body: Record<string, unknown>) {
   const j = await r.json(); if (!r.ok) throw Object.assign(new Error(j?.error?.message || "erro WhatsApp"), { code: j?.error?.code });
   return j;
 }
-export const waText = (to: string, text: string) => waSend(to, { type: "text", text: { body: text } });
+export const waText = (to: string, text: string, cat = "") => waSend(to, { type: "text", text: { body: text } }, cat);
 
 // baixa mídia recebida (áudio) do WhatsApp
 export async function waMedia(id: string): Promise<Blob> {
