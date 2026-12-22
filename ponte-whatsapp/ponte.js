@@ -22,6 +22,9 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || !PONTE_CHAVE) { console.error('Pre
 
 const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
 const log = pino({ level: 'warn' });
+// endereço de saúde (abre antes de tudo): servidores como o Render exigem uma porta; o Supabase "cutuca" aqui para a ponte não dormir
+const saude = { conectado: false };
+http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, ...saude })); }).listen(process.env.PORT || 3000);
 /* ---- tudo que precisa sobreviver a reinícios fica no Supabase (tabela wa_sessao) ----
  * Assim a ponte roda em servidores grátis com disco temporário (ex.: Render) sem pedir QR de novo. */
 const lerKV = async (id) => { const { data } = await db.from('wa_sessao').select('dados').eq('id', id).maybeSingle(); return data ? JSON.parse(data.dados, BufferJSON.reviver) : null; };
@@ -171,9 +174,9 @@ async function conectar() {
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (qr) { await status({ status: 'qr', qr: await QRCode.toDataURL(qr, { margin: 1, width: 320 }) }); console.log('QR code novo: abra o sistema > WhatsApp > Conexão e escaneie.'); }
-    if (connection === 'open') { conectado = true; tentativas = 0; await status({ status: 'conectado', qr: null, numero: dig(sock.user?.id?.split(':')[0]) }); console.log('WhatsApp conectado:', sock.user?.id); filaPendente(); }
+    if (connection === 'open') { conectado = true; saude.conectado = true; tentativas = 0; await status({ status: 'conectado', qr: null, numero: dig(sock.user?.id?.split(':')[0]) }); console.log('WhatsApp conectado:', sock.user?.id); filaPendente(); }
     if (connection === 'close') {
-      conectado = false; const cod = lastDisconnect?.error?.output?.statusCode;
+      conectado = false; saude.conectado = false; const cod = lastDisconnect?.error?.output?.statusCode;
       if (cod === DisconnectReason.loggedOut) { await apagarSessao(); await status({ status: 'desconectado', qr: null, numero: null }); console.log('Sessão encerrada no celular. Gerando novo QR...'); }
       else await status({ status: 'reconectando' });
       tentativas++; setTimeout(conectar, Math.min(300000, 3000 * 2 ** Math.min(tentativas, 7))); // não insiste em reconectar sem parar
@@ -191,7 +194,5 @@ db.channel('ponte')
 setInterval(filaPendente, 15000);
 setInterval(() => { if (!conectado) return; novoDia(); const a = Date.now(); status({ status: 'conectado', info: { enviadosHoje: tv.envios.filter((t) => a - t < 864e5).length, limiteDia: TRAVA.porDia, promocoesHoje: tv.mkt.n || 0, limitePromocoes: TRAVA.marketingPorDia } }); }, 60000); // sinal de vida
 
-// endereço de saúde: servidores como o Render exigem uma porta aberta; o Supabase "cutuca" aqui para a ponte não dormir
-http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, conectado })); }).listen(process.env.PORT || 3000);
 console.log('Ponte WhatsApp Forasteiros iniciando...');
 conectar();
