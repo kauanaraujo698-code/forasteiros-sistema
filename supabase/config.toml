@@ -7,3 +7,6 @@ verify_jwt = false
 verify_jwt = false
 [functions.relatorio-diario]
 verify_jwt = false
+
+[functions.enviar-whatsapp]
+verify_jwt = false
