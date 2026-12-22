@@ -51,17 +51,49 @@ async function proximoNum() { const { data } = await db.from("pedidos").select("
 // Cliente da iFood Merchant API (módulos Order + Events) e regras de homologação
 const API = "https://merchant-api.ifood.com.br";
 
-// token: só renova quando expirar (critério do iFood); 401 força renovação uma vez
-async function token(forcar = false): Promise<string> {
-  const c = await getCfg();
-  if (!forcar && c.ifoodToken && Date.now() < c.ifoodExp) return c.ifoodToken;
+// token: só renova quando expirar (critério do iFood); 401 força renovação uma vez.
+// App distribuído: a loja vincula pelo código (userCode) e o sistema guarda o refreshToken em ifood_conta.
+// Sem vínculo e com IFOOD_MODO=centralizado, usa client_credentials.
+const conta = async () => (await db.from("ifood_conta").select("*").eq("id", 1).maybeSingle()).data ?? {};
+const salvaConta = (p: Record<string, unknown>) => db.from("ifood_conta").upsert({ id: 1, ...p, atualizado: new Date().toISOString() });
+async function pedeToken(campos: Record<string, string>) {
   const r = await fetch(`${API}/authentication/v1.0/oauth/token`, {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grantType: "client_credentials", clientId: env("IFOOD_CLIENT_ID"), clientSecret: env("IFOOD_CLIENT_SECRET") }),
+    body: new URLSearchParams({ clientId: env("IFOOD_CLIENT_ID"), clientSecret: env("IFOOD_CLIENT_SECRET"), ...campos }),
   });
-  const j = await r.json(); if (!j.accessToken) throw new Error("iFood: falha no token");
-  await setCfg({ ifoodToken: j.accessToken, ifoodExp: Date.now() + (j.expiresIn ?? 3600) * 1000 });
-  return j.accessToken;
+  const j = await r.json().catch(() => ({})); if (!j.accessToken) throw new Error("iFood: falha no token " + (j.error?.message ?? r.status));
+  await salvaConta({ access: j.accessToken, exp: Date.now() + (j.expiresIn ?? 21600) * 1000, ...(j.refreshToken ? { refresh: j.refreshToken } : {}) });
+  return j.accessToken as string;
+}
+async function token(forcar = false): Promise<string> {
+  const c: any = await conta();
+  if (!forcar && c.access && Date.now() < c.exp) return c.access;
+  if (c.refresh) return pedeToken({ grantType: "refresh_token", refreshToken: c.refresh });
+  if (env("IFOOD_MODO") === "centralizado") return pedeToken({ grantType: "client_credentials" });
+  throw new Error("Loja iFood não vinculada: use 'Conectar loja iFood' no sistema");
+}
+// 1) gera o código para a loja autorizar no Portal do Parceiro
+async function vincularInicio() {
+  const r = await fetch(`${API}/authentication/v1.0/oauth/userCode`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ clientId: env("IFOOD_CLIENT_ID") }) });
+  const j = await r.json(); if (!j.userCode) throw new Error("iFood: não gerou o código de vínculo");
+  await salvaConta({ verifier: j.authorizationCodeVerifier });
+  return { userCode: j.userCode, url: j.verificationUrlComplete, expira: j.expiresIn };
+}
+// 2) troca o código de autorização que a loja recebeu por tokens
+async function vincularCodigo(codigo: string) {
+  const c: any = await conta(); if (!c.verifier) throw new Error("Gere o código de vínculo primeiro");
+  await pedeToken({ grantType: "authorization_code", authorizationCode: codigo.trim(), authorizationCodeVerifier: c.verifier });
+  await salvaConta({ verifier: null });
+  return atualizaLoja();
+}
+// status da loja (Merchant): aparece no sistema para o usuário
+async function atualizaLoja() {
+  const ls = (await ifood(`/merchant/v1.0/merchants`)) ?? [];
+  const m = ls[0]; if (!m) throw new Error("Nenhuma loja autorizada para este app");
+  const st = (await ifood(`/merchant/v1.0/merchants/${m.id}/status`)) ?? [];
+  const status = (Array.isArray(st) ? st : [st]).map((x: any) => ({ op: x.operation, estado: x.state, disponivel: x.available, msg: x.message?.title ?? "", sub: x.message?.subtitle ?? "", validacoes: (x.validations ?? []).map((v: any) => ({ id: v.id, estado: v.state, msg: v.message?.title ?? "" })) }));
+  await salvaConta({ merchant_id: m.id, merchant_nome: m.name, status });
+  return { merchant: m.name, status };
 }
 async function ifood(path: string, init: RequestInit = {}, tentativa = 0): Promise<any> {
   const r = await fetch(API + path, { ...init, headers: { Authorization: `Bearer ${await token(tentativa > 0)}`, "Content-Type": "application/json", ...(init.headers || {}) } });
@@ -155,7 +187,11 @@ const hist = (p: any, k: string) => ({ ...(p.hist || {}), [k]: Date.now() });
 const fim = (p: any) => ["entregue", "cancelado"].includes(p.status);
 
 Deno.serve(async () => {
-  const eventos = (await ifood("/events/v1.0/events:polling")) ?? [];
+  let eventos: any[] = [];
+  try { eventos = (await ifood("/events/v1.0/events:polling")) ?? []; }
+  catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e) }); } // sem vínculo: não derruba o agendamento
+  // status da loja a cada ~2 min (mostrado no sistema)
+  if (new Date().getUTCMinutes() % 2 === 0 && new Date().getUTCSeconds() < 30) await atualizaLoja().catch(() => {});
   const ack: { id: string }[] = [];
   for (const ev of eventos) {
     ack.push({ id: ev.id });

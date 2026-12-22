@@ -74,6 +74,14 @@
   const _set = localStorage.setItem.bind(localStorage);
   localStorage.setItem = (k, v) => { _set(k, v); if (k === K && me) schedule(); };
 
+  // vínculo e status da loja no iFood
+  const ifCmd = async (body) => { await push(); const { data, error } = await sb.functions.invoke('ifood-acao', { body }); if (error || !data || data.ok === false) throw new Error((data && data.erro) || (error && error.message) || 'falha'); return data; };
+  window.__foIf = {
+    status: async () => { const { data, error } = await sb.rpc('ifood_status'); if (error) throw error; return data; },
+    vincular: () => ifCmd({ cmd: 'vincular', pedido_id: null }),
+    codigo: (codigo) => ifCmd({ cmd: 'codigo', codigo, pedido_id: null }),
+    loja: () => ifCmd({ cmd: 'loja', pedido_id: null }),
+  };
   // motivos de cancelamento vindos do iFood (tela de cancelar)
   window.__foIfMotivos = async (p) => { await push(); const { data, error } = await sb.functions.invoke('ifood-acao', { body: { pedido_id: p.id, cmd: 'motivos' } }); if (error || !data || data.ok === false) throw new Error((data && data.erro) || (error && error.message) || 'falha'); return data.motivos || []; };
 

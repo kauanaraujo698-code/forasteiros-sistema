@@ -1,6 +1,6 @@
 // Executado a cada 30 s (pg_cron): busca eventos do iFood, grava/atualiza pedidos e confirma o recebimento (acknowledgment).
 import { db, json, proximoNum, getCfg } from "../_shared/util.ts";
-import { ifood, paraPedido, acaoIfood, logIf } from "../_shared/ifood.ts";
+import { ifood, paraPedido, acaoIfood, logIf, atualizaLoja } from "../_shared/ifood.ts";
 
 const pedidoDe = async (oid: string) => (await db.from("pedidos").select("*").eq("ifood_id", oid).maybeSingle()).data;
 async function atualiza(oid: string, f: (p: any) => Record<string, unknown> | null) {
@@ -10,7 +10,11 @@ const hist = (p: any, k: string) => ({ ...(p.hist || {}), [k]: Date.now() });
 const fim = (p: any) => ["entregue", "cancelado"].includes(p.status);
 
 Deno.serve(async () => {
-  const eventos = (await ifood("/events/v1.0/events:polling")) ?? [];
+  let eventos: any[] = [];
+  try { eventos = (await ifood("/events/v1.0/events:polling")) ?? []; }
+  catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e) }); } // sem vínculo: não derruba o agendamento
+  // status da loja a cada ~2 min (mostrado no sistema)
+  if (new Date().getUTCMinutes() % 2 === 0 && new Date().getUTCSeconds() < 30) await atualizaLoja().catch(() => {});
   const ack: { id: string }[] = [];
   for (const ev of eventos) {
     ack.push({ id: ev.id });
