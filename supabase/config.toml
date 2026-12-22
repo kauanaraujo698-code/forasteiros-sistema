@@ -1,0 +1,9 @@
+# Funções chamadas por serviços externos não usam login do Supabase
+[functions.whatsapp-webhook]
+verify_jwt = false
+[functions.traccar]
+verify_jwt = false
+[functions.ifood-poll]
+verify_jwt = false
+[functions.relatorio-diario]
+verify_jwt = false
