@@ -1,0 +1,1 @@
+Versões em arquivo único de cada função, para colar no editor do painel do Supabase.
