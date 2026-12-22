@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { createClient } from '@supabase/supabase-js';
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
+import http from 'node:http';
+import { makeWASocket, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, initAuthCreds, BufferJSON, proto } from '@whiskeysockets/baileys';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 // lê .env sem dependências
@@ -21,10 +22,36 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || !PONTE_CHAVE) { console.error('Pre
 
 const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
 const log = pino({ level: 'warn' });
-const SESSAO = path.join(DIR, 'sessao');
-const MAPA = path.join(DIR, 'contatos.json'); // número -> jid (contas que chegam como @lid)
-let mapa = {}; try { mapa = JSON.parse(fs.readFileSync(MAPA, 'utf8')); } catch {}
-const salvaMapa = () => fs.writeFileSync(MAPA, JSON.stringify(mapa));
+/* ---- tudo que precisa sobreviver a reinícios fica no Supabase (tabela wa_sessao) ----
+ * Assim a ponte roda em servidores grátis com disco temporário (ex.: Render) sem pedir QR de novo. */
+const lerKV = async (id) => { const { data } = await db.from('wa_sessao').select('dados').eq('id', id).maybeSingle(); return data ? JSON.parse(data.dados, BufferJSON.reviver) : null; };
+const gravarKV = (id, v) => db.from('wa_sessao').upsert({ id, dados: JSON.stringify(v, BufferJSON.replacer), atualizado: new Date().toISOString() }).then(({ error }) => error && console.error('wa_sessao:', error.message));
+const apagarSessao = () => db.from('wa_sessao').delete().like('id', 'auth:%');
+async function authSupabase() {
+  const creds = (await lerKV('auth:creds')) || initAuthCreds();
+  return {
+    state: {
+      creds,
+      keys: {
+        get: async (type, ids) => {
+          const out = {};
+          const { data } = await db.from('wa_sessao').select('id,dados').in('id', ids.map((i) => `auth:${type}-${i}`));
+          for (const r of data || []) { let v = JSON.parse(r.dados, BufferJSON.reviver); if (type === 'app-state-sync-key' && v) v = proto.Message.AppStateSyncKeyData.fromObject(v); out[r.id.slice(`auth:${type}-`.length)] = v; }
+          return out;
+        },
+        set: async (data) => {
+          const up = [], del = [];
+          for (const type in data) for (const id in data[type]) { const v = data[type][id]; const k = `auth:${type}-${id}`; v ? up.push({ id: k, dados: JSON.stringify(v, BufferJSON.replacer) }) : del.push(k); }
+          if (up.length) await db.from('wa_sessao').upsert(up);
+          if (del.length) await db.from('wa_sessao').delete().in('id', del);
+        },
+      },
+    },
+    saveCreds: () => gravarKV('auth:creds', creds),
+  };
+}
+let mapa = (await lerKV('contatos')) || {}; // número -> jid (contas que chegam como @lid)
+let tMapa = null; const salvaMapa = () => { clearTimeout(tMapa); tMapa = setTimeout(() => gravarKV('contatos', mapa), 2000); };
 let sock = null, conectado = false;
 
 /* ================= TRAVA ANTIBLOQUEIO =================
@@ -39,9 +66,8 @@ const TRAVA = {
   marketingHoras: [9, 21],                  // promoções só entre 9h e 21h
   mesmoTextoMaxContatos: 15,                // mesmo texto para muitos contatos = cara de spam
 };
-const CONT = path.join(DIR, 'trava.json');
-let tv = { ultimaFala: {}, envios: [], textos: {}, mkt: {}, dia: '' }; try { tv = { ...tv, ...JSON.parse(fs.readFileSync(CONT, 'utf8')) }; } catch {}
-const salvaTv = () => fs.writeFileSync(CONT, JSON.stringify(tv));
+let tv = { ultimaFala: {}, envios: [], textos: {}, mkt: {}, dia: '', ...((await lerKV('trava')) || {}) };
+let tTv = null; const salvaTv = () => { clearTimeout(tTv); tTv = setTimeout(() => gravarKV('trava', tv), 2000); };
 const hojeStr = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
 const horaSP = () => +new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false });
 function novoDia() { const d = hojeStr(); if (tv.dia !== d) { tv.dia = d; tv.textos = {}; tv.mkt = {}; } }
@@ -139,7 +165,7 @@ async function filaPendente() {
 
 let tentativas = 0;
 async function conectar() {
-  const { state, saveCreds } = await useMultiFileAuthState(SESSAO);
+  const { state, saveCreds } = await authSupabase();
   const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
   sock = makeWASocket({ auth: state, logger: log, version, browser: ['Forasteiros', 'Chrome', '1.0'], markOnlineOnConnect: false, syncFullHistory: false });
   sock.ev.on('creds.update', saveCreds);
@@ -148,7 +174,7 @@ async function conectar() {
     if (connection === 'open') { conectado = true; tentativas = 0; await status({ status: 'conectado', qr: null, numero: dig(sock.user?.id?.split(':')[0]) }); console.log('WhatsApp conectado:', sock.user?.id); filaPendente(); }
     if (connection === 'close') {
       conectado = false; const cod = lastDisconnect?.error?.output?.statusCode;
-      if (cod === DisconnectReason.loggedOut) { fs.rmSync(SESSAO, { recursive: true, force: true }); await status({ status: 'desconectado', qr: null, numero: null }); console.log('Sessão encerrada no celular. Gerando novo QR...'); }
+      if (cod === DisconnectReason.loggedOut) { await apagarSessao(); await status({ status: 'desconectado', qr: null, numero: null }); console.log('Sessão encerrada no celular. Gerando novo QR...'); }
       else await status({ status: 'reconectando' });
       tentativas++; setTimeout(conectar, Math.min(300000, 3000 * 2 ** Math.min(tentativas, 7))); // não insiste em reconectar sem parar
     }
@@ -160,10 +186,12 @@ async function conectar() {
 db.channel('ponte')
   .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'wa_saida' }, () => filaPendente())
   .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'wa_status' }, async ({ new: n }) => {
-    if (n.comando === 'desconectar') { await db.from('wa_status').update({ comando: null }).eq('id', 1); try { await sock.logout(); } catch { fs.rmSync(SESSAO, { recursive: true, force: true }); setTimeout(conectar, 1000); } }
+    if (n.comando === 'desconectar') { await db.from('wa_status').update({ comando: null }).eq('id', 1); try { await sock.logout(); } catch { await apagarSessao(); setTimeout(conectar, 1000); } }
   }).subscribe();
 setInterval(filaPendente, 15000);
 setInterval(() => { if (!conectado) return; novoDia(); const a = Date.now(); status({ status: 'conectado', info: { enviadosHoje: tv.envios.filter((t) => a - t < 864e5).length, limiteDia: TRAVA.porDia, promocoesHoje: tv.mkt.n || 0, limitePromocoes: TRAVA.marketingPorDia } }); }, 60000); // sinal de vida
 
+// endereço de saúde: servidores como o Render exigem uma porta aberta; o Supabase "cutuca" aqui para a ponte não dormir
+http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, conectado })); }).listen(process.env.PORT || 3000);
 console.log('Ponte WhatsApp Forasteiros iniciando...');
 conectar();

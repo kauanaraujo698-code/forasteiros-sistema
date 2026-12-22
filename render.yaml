@@ -1,0 +1,21 @@
+# Render (plano grátis): ponte do WhatsApp por QR code
+services:
+  - type: web
+    name: forasteiros-ponte
+    runtime: node
+    plan: free
+    region: virginia
+    rootDir: ponte-whatsapp
+    buildCommand: npm install --omit=dev
+    startCommand: node ponte.js
+    healthCheckPath: /saude
+    autoDeploy: true
+    envVars:
+      - key: SUPABASE_URL
+        value: https://shsilurxicojnpvacmmx.supabase.co
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: PONTE_CHAVE
+        sync: false
+      - key: NODE_VERSION
+        value: "20"
