@@ -66,7 +66,12 @@
       // iFood: mudança de status de pedido iFood -> API do iFood
       if (t === 'pedidos') up.filter(p => p.origem === 'ifood').forEach(p => { const old = base[t][p.id] && JSON.parse(base[t][p.id]); const k = q => q && JSON.stringify([q.status, q.aceito, q.ifood && q.ifood.pronto, q.ifood && q.ifood.cancel, q.ifood && q.ifood.disputa && q.ifood.disputa.resp]); if (!old || k(old) !== k(p)) sb.functions.invoke('ifood-acao', { body: { pedido_id: p.id } }).then(({ data, error }) => { if (error || (data && data.ok === false)) fo.toast('iFood: ' + ((data && data.erro) || (error && error.message) || 'falha ao sincronizar')); }); });
     }
-    if (now.config !== base.config) await sb.from('config').upsert({ id: 1, dados: JSON.parse(now.config) });
+    if (now.config !== base.config) { // mescla com o que o servidor gravou (logs do iFood, controle do relatório etc.)
+      const { data: atual } = await sb.from('config').select('dados').eq('id', 1).maybeSingle();
+      const cur = (atual && atual.dados) || {}; const mine = JSON.parse(now.config);
+      const vistos = new Set(); const iflog = [...(cur.iflog || []), ...(mine.iflog || [])].filter(l => { const k = l.h + l.t; if (vistos.has(k)) return false; vistos.add(k); return true; }).sort((x, y) => y.h - x.h).slice(0, 50);
+      await sb.from('config').upsert({ id: 1, dados: { ...cur, ...mine, iflog, seq: Math.max(cur.seq || 0, mine.seq || 0) } });
+    }
     // usuários criados na tela Usuários
     for (const u of S.users) if (!newUsersBase.has(u.id) && u.p) { newUsersBase.add(u.id); const { error } = await sb.functions.invoke('criar-usuario', { body: { nome: u.nome, login: u.u, senha: u.p, role: u.role, ent_id: u.entId || null } }); fo.toast(error ? 'Erro ao criar usuário' : 'Usuário criado no servidor'); delete u.p; }
     base = now;

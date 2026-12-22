@@ -54,7 +54,7 @@ Deno.serve(async (req) => {
   const tk = (req.headers.get("Authorization") ?? "").replace(/^Bearer /, "");
   const { data: { user } } = await db.auth.getUser(tk);
   const { data: eu } = await db.from("perfis").select("role").eq("id", user?.id ?? "").maybeSingle();
-  if (!eu) return json({ erro: "não autorizado" }, 401);
+  if (!eu || !["admin", "funcionario"].includes(eu.role)) return json({ erro: "não autorizado" }, 401);
   const { conversa_id, idx, tel, texto, audio_url } = await req.json();
   try {
     if (audio_url) await waSend(tel, { type: "audio", audio: { link: audio_url } });

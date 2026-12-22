@@ -280,6 +280,20 @@ async function relatorio(periodo = "hoje") {
   return `📊 Forasteiros · ${periodo}\n${ps.length} pedidos · ${brl(ps.reduce((s: number, p: any) => s + total(p), 0))}\n${["whatsapp", "casa", "ifood"].map(canal).join("\n")}\nRecebido ${brl(f)} · custo ${brl(cmv)} · lucro bruto ${brl(f - cmv)}\nEm aberto: ${ab.length} (${brl(ab.reduce((s: number, p: any) => s + total(p), 0))})`;
 }
 
+// comandos simples quando não há chave da OpenAI (texto; áudio precisa da IA para transcrever)
+async function semIA(texto: string): Promise<string> {
+  const t = texto.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  if (!t) return "Recebi um áudio, mas para entender áudios o assistente precisa da chave da OpenAI. Mande por texto, ex.: \"vendas de hoje\".";
+  if (/vend|relat|resumo|faturamento|caixa/.test(t)) return relatorio(/semana|7 dias/.test(t) ? "semana" : /ontem/.test(t) ? "ontem" : /mes/.test(t) ? "mes" : "hoje");
+  const m = t.match(/#?(\d{3,6})\s*(saiu|preparo|preparando|entregue|entregou|pronto|cancela)/) || t.match(/(saiu|preparo|entregue|pronto|cancela)\D*#?(\d{3,6})/);
+  if (m) {
+    const num = /\d/.test(m[1]) ? m[1] : m[2], acao = /\d/.test(m[1]) ? m[2] : m[1];
+    const st = /saiu/.test(acao) ? "saiu" : /prep/.test(acao) ? "preparo" : /entreg/.test(acao) ? "entregue" : /cancel/.test(acao) ? "cancelado" : "preparo";
+    return executar(st === "cancelado" ? "cancelar_pedido" : "mudar_status", { num: +num, status: st });
+  }
+  return "Comandos disponíveis sem IA: \"vendas de hoje\", \"vendas da semana\", \"1052 saiu\", \"1052 entregue\", \"1052 preparo\". Para conversar livremente e por áudio, cadastre a chave da OpenAI.";
+}
+
 async function assistente(texto: string, telDono: string) {
   const responder = async (t: string, acoes: unknown = null) => {
     await db.rpc("add_msg", { p_tel: telDono, p_nome: "Dono · Assistente", p_dono: true, p_msg: { de: "e", t, h: Date.now(), sent: true } });
@@ -288,6 +302,7 @@ async function assistente(texto: string, telDono: string) {
   const cfg = await getCfg(); const pend = cfg.agPend;
   if (pend && /^\s*(sim|confirmo|pode|ok)\b/i.test(texto)) { await setCfg({ agPend: null }); return responder(await executar(pend.nome, pend.args), pend); }
   if (pend && /^\s*(n[aã]o|cancela)\b/i.test(texto)) { await setCfg({ agPend: null }); return responder("Ok, não fiz nada."); }
+  if (!env("OPENAI_API_KEY")) return responder(await semIA(texto));
   const r = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST", headers: { Authorization: `Bearer ${env("OPENAI_API_KEY")}`, "Content-Type": "application/json" },
     body: JSON.stringify({ model: env("OPENAI_MODEL") || "gpt-4o-mini", tools: TOOLS, messages: [
@@ -313,7 +328,8 @@ Deno.serve(async () => {
   const agora = new Date().toLocaleString("sv-SE", { timeZone: "America/Sao_Paulo" }); // AAAA-MM-DD HH:MM:SS
   const [dia, hora] = agora.split(" ");
   if (d.relDia === dia || hora.slice(0, 5) < (cfg.relh || "23:30")) return json({ enviado: false });
-  const dono = env("DONO_WHATSAPP") || cfg.dono; const t = await relatorio("hoje");
+  const dono = env("DONO_WHATSAPP") || cfg.dono; if (!dono) return json({ enviado: false, motivo: "sem número do dono" });
+  const t = await relatorio("hoje");
   await waText(dono, t, "dono"); await db.rpc("add_msg", { p_tel: dono, p_nome: "Dono · Assistente", p_dono: true, p_msg: { de: "e", t, h: Date.now(), sent: true } });
   await setCfg({ relDia: dia });
   return json({ enviado: true });

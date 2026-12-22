@@ -166,7 +166,7 @@ async function filaPendente() {
   } finally { ocupado = false; }
 }
 
-let tentativas = 0;
+let tentativas = 0, qrCiclos = 0, pausado = false;
 async function conectar() {
   const { state, saveCreds } = await authSupabase();
   const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
@@ -174,11 +174,17 @@ async function conectar() {
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (qr) { await status({ status: 'qr', qr: await QRCode.toDataURL(qr, { margin: 1, width: 320 }) }); console.log('QR code novo: abra o sistema > WhatsApp > Conexão e escaneie.'); }
-    if (connection === 'open') { conectado = true; saude.conectado = true; tentativas = 0; await status({ status: 'conectado', qr: null, numero: dig(sock.user?.id?.split(':')[0]) }); console.log('WhatsApp conectado:', sock.user?.id); filaPendente(); }
+    if (connection === 'open') { conectado = true; saude.conectado = true; tentativas = 0; qrCiclos = 0; await status({ status: 'conectado', qr: null, numero: dig(sock.user?.id?.split(':')[0]) }); console.log('WhatsApp conectado:', sock.user?.id); filaPendente(); }
     if (connection === 'close') {
       conectado = false; saude.conectado = false; const cod = lastDisconnect?.error?.output?.statusCode;
-      if (cod === DisconnectReason.loggedOut) { await apagarSessao(); await status({ status: 'desconectado', qr: null, numero: null }); console.log('Sessão encerrada no celular. Gerando novo QR...'); }
-      else await status({ status: 'reconectando' });
+      if (cod === DisconnectReason.loggedOut) { await apagarSessao(); qrCiclos = 0; pausado = true; await status({ status: 'pausado', qr: null, numero: null }); console.log('Sessão encerrada no celular. QR pausado: gere um novo pelo sistema.'); return; }
+      // ninguém escaneou o QR: depois de 2 rodadas pausa (não fica gerando QR à toa) até pedirem pelo sistema
+      if (!sock.authState?.creds?.registered) {
+        qrCiclos++;
+        if (qrCiclos >= 2) { pausado = true; await status({ status: 'pausado', qr: null }); console.log('QR pausado. Clique em "Gerar QR code" no sistema.'); return; }
+        setTimeout(conectar, 2000); return;
+      }
+      await status({ status: 'reconectando' });
       tentativas++; setTimeout(conectar, Math.min(300000, 3000 * 2 ** Math.min(tentativas, 7))); // não insiste em reconectar sem parar
     }
   });
@@ -189,6 +195,7 @@ async function conectar() {
 db.channel('ponte')
   .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'wa_saida' }, () => filaPendente())
   .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'wa_status' }, async ({ new: n }) => {
+    if (n.comando === 'qr') { await db.from('wa_status').update({ comando: null }).eq('id', 1); if (!conectado && pausado) { pausado = false; qrCiclos = 0; setTimeout(conectar, 500); } return; }
     if (n.comando === 'desconectar') { await db.from('wa_status').update({ comando: null }).eq('id', 1); try { await sock.logout(); } catch { await apagarSessao(); setTimeout(conectar, 1000); } }
   }).subscribe();
 setInterval(filaPendente, 15000);

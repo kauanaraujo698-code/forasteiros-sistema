@@ -301,7 +301,7 @@ V.rota=()=>{
   ${p.status!='saiu'?`<button data-act="rSaiu" data-id="${p.id}">${ic('bike')}Saí para entrega</button>`:''}<button class="okb" data-act="rEnt" data-id="${p.id}">${ic('check')}Entregue</button></div></div>`}).join(''):'<div class="card empty">Nenhuma entrega atribuída agora. Quando o atendente distribuir um pedido, ele aparece aqui.</div>'}`;
 };
 const IFST={pronto:'Pedido pronto (readyToPickup)',disputa:'Negociação respondida',novo:'Pedido confirmado',preparo:'Em preparo',saiu:'Saiu para entrega (despachado)',entregue:'Pedido concluído',cancelado:'Pedido cancelado'};
-function ifSync(p,key){if(!IFST[key])return;S.iflog.unshift({h:Date.now(),t:`#${p.num} (iFood ${p.ifid}) → ${IFST[key]}`});S.iflog=S.iflog.slice(0,30);save();toast('✓ Atualizado no iFood: '+IFST[key]);if($('#view .ifp'))render()}
+function ifSync(p,key){if(!IFST[key])return;if(window.__foIf){toast('Enviando ao iFood: '+IFST[key]);return}S.iflog.unshift({h:Date.now(),t:`#${p.num} (iFood ${p.ifid}) → ${IFST[key]}`});S.iflog=S.iflog.slice(0,30);save();toast('✓ Atualizado no iFood: '+IFST[key]);if($('#view .ifp'))render()}
 let AL=null;
 function alarm(on){if(on){if(AL)return;try{const ac=new (window.AudioContext||window.webkitAudioContext)();const beep=()=>[0,.2].forEach(d=>{const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+d;o.type='square';o.frequency.value=d?988:784;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.3,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.17);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.18)});beep();AL={ac,t:setInterval(beep,900)}}catch(e){AL={t:0}}}else if(AL){clearInterval(AL.t);try{AL.ac.close()}catch(e){}AL=null}}
 function closeAl(){$('#ifal').hidden=true;alarm(false)}
@@ -476,14 +476,14 @@ V.whatsapp=()=>wa0()+`<div class="card" style="margin-top:18px"><div class="hero
 /* ===== Conexão do WhatsApp por QR code ===== */
 function waCon(){if(U.role!='admin')return '';const w=window.__foWa;
   if(!w)return `<div class="card wacon"><h3>Conexão do WhatsApp</h3><p class="mut">Na versão oficial, aqui aparece o QR code para conectar o WhatsApp da loja (como no WhatsApp Web).</p></div>`;
-  const st={conectado:'🟢 Conectado',qr:'📷 Aguardando leitura do QR code',reconectando:'🟡 Reconectando…',desconectado:'🔴 Desconectado'}[w.status]||w.status;
+  const st={conectado:'🟢 Conectado',qr:'📷 Aguardando leitura do QR code',reconectando:'🟡 Reconectando…',desconectado:'🔴 Desconectado',pausado:'⏸️ Desconectado · QR code pausado'}[w.status]||w.status;
   const off=w.atualizado&&Date.now()-new Date(w.atualizado).getTime()>180000&&w.status=='conectado';
   const inf=w.info||{};
-  return `<div class="card wacon"><div class="hero" style="margin-bottom:8px"><div><h3 style="margin:0">Conexão do WhatsApp</h3><p class="mut" style="margin:4px 0 0">${off?'⚠️ A ponte do WhatsApp parece desligada (computador desligado ou sem internet).':st}${w.numero?` · ${esc(w.numero)}`:''}</p></div>${w.status=='conectado'?`<button data-act="waDesc">Desconectar</button>`:''}</div>
+  return `<div class="card wacon"><div class="hero" style="margin-bottom:8px"><div><h3 style="margin:0">Conexão do WhatsApp</h3><p class="mut" style="margin:4px 0 0">${off?'⚠️ A ponte do WhatsApp parece desligada (computador desligado ou sem internet).':st}${w.numero?` · ${esc(w.numero)}`:''}</p></div>${w.status=='conectado'?`<button data-act="waDesc">Desconectar</button>`:''}${['pausado','desconectado'].includes(w.status)?`<button class="pri" data-act="waQr">Gerar QR code</button>`:''}</div>
   ${w.status=='qr'&&w.qr?`<div class="waqr"><img src="${w.qr}" alt="QR code do WhatsApp"><ol><li>Abra o WhatsApp no celular da loja</li><li>Toque em <b>Aparelhos conectados</b> → <b>Conectar um aparelho</b></li><li>Aponte a câmera para este QR code</li></ol></div>`:''}
-  ${w.status=='desconectado'&&!w.qr?'<p class="mut">Ligue a ponte do WhatsApp no computador da loja para gerar o QR code.</p>':''}
+  ${['pausado','desconectado'].includes(w.status)&&!w.qr?'<p class="mut">Clique em <b>Gerar QR code</b> e escaneie com o celular da loja em até 1 minuto.</p>':''}
   ${w.status=='conectado'?`<p class="mut" style="margin:0">🛡️ Trava antibloqueio ativa: só envia para quem falou com a loja nos últimos 30 dias, com intervalo e "digitando…" entre mensagens. Hoje: ${inf.enviadosHoje??0}/${inf.limiteDia??600} mensagens · ${inf.promocoesHoje??0}/${inf.limitePromocoes??40} promoções.</p>`:''}</div>`}
-A.waDesc=()=>{if(!confirmDesc())return;window.__foWaCmd&&window.__foWaCmd('desconectar');toast('Desconectando o WhatsApp…')};
+A.waQr=()=>{window.__foWaCmd&&window.__foWaCmd('qr');toast('Gerando QR code… aparece aqui em alguns segundos')};A.waDesc=()=>{if(!confirmDesc())return;window.__foWaCmd&&window.__foWaCmd('desconectar');toast('Desconectando o WhatsApp…')};
 let _cd=0;function confirmDesc(){if(Date.now()-_cd<4000)return true;_cd=Date.now();toast('Toque de novo em Desconectar para confirmar');return false}
 {const w0=V.whatsapp;V.whatsapp=()=>{let h=w0();const w=window.__foWa;if(w){h=h.replace(/WhatsApp demo · [^<]*/,w.status=='conectado'?'WhatsApp da loja conectado'+(w.numero?' · '+esc(w.numero):''):'WhatsApp da loja · conecte pelo QR code acima').replace('<button data-act="waSim">Simular mensagem recebida</button>','')}return waCon()+h}}
 Object.assign(A,{
