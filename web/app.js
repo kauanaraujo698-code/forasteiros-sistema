@@ -467,7 +467,7 @@ function waCon(){if(U.role!='admin')return '';const w=window.__foWa;
   ${w.status=='conectado'?`<p class="mut" style="margin:0">🛡️ Trava antibloqueio ativa: só envia para quem falou com a loja nos últimos 30 dias, com intervalo e "digitando…" entre mensagens. Hoje: ${inf.enviadosHoje??0}/${inf.limiteDia??600} mensagens · ${inf.promocoesHoje??0}/${inf.limitePromocoes??40} promoções.</p>`:''}</div>`}
 A.waDesc=()=>{if(!confirmDesc())return;window.__foWaCmd&&window.__foWaCmd('desconectar');toast('Desconectando o WhatsApp…')};
 let _cd=0;function confirmDesc(){if(Date.now()-_cd<4000)return true;_cd=Date.now();toast('Toque de novo em Desconectar para confirmar');return false}
-{const w0=V.whatsapp;V.whatsapp=()=>waCon()+w0()}
+{const w0=V.whatsapp;V.whatsapp=()=>{let h=w0();const w=window.__foWa;if(w){h=h.replace(/WhatsApp demo · [^<]*/,w.status=='conectado'?'WhatsApp da loja conectado'+(w.numero?' · '+esc(w.numero):''):'WhatsApp da loja · conecte pelo QR code acima').replace('<button data-act="waSim">Simular mensagem recebida</button>','')}return waCon()+h}}
 Object.assign(A,{
  relDono:()=>{const c=relatorio();render();phone(c.id,true);toast('Relatório enviado ao WhatsApp do dono')},
  phVoz:()=>{const c=S.wa.conv.find(x=>x.id==PH);if(!c)return;const i=$('#phf input');const t=i.value.trim()||(c.dono?'Quanto vendemos hoje?':'Pode mandar sem cebola?');i.value='';c.msgs.push({de:'c',t,h:Date.now(),voz:true});if(WS!=c.id)c.nao++;save();phone(c.id);render();if(c.dono)donoReply()}
